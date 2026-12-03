@@ -78,7 +78,7 @@ code { overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:.9em 
 <div class="kpi"><strong>55.7 秒</strong><small>Captioner 临时 PNG 准备</small></div>
 <div class="kpi"><strong>66.27 GiB</strong><small>整卡峰值显存</small></div>
 </div>
-<p class="report-link"><a href="#vera-slide">查看 Vera 汇报页</a></p>
+<p class="report-link"><a href="#captioner-memory-ab">查看内存传帧 A/B</a> · <a href="#vera-slide">查看 Vera 汇报页</a></p>
 </div></header>
 <main class="wrap">
 <section>
@@ -289,10 +289,33 @@ code { overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:.9em 
 <figcaption class="note">先验证模型常驻、单遍解码和内存传帧，再比较 Xeon 与 Vera 的单路及多路软件解码。图中数值为 Xeon 实测，Vera 待测。</figcaption>
 </figure>
 </section>
+<section id="captioner-memory-ab">
+<h2>Captioner 内存传帧 A/B</h2>
+<p>同一台 RTX PRO 5000、同一条 29.87 秒 Human‑1M 笔记本视频和相同的 10 个动作区间。沿用 <code>f4d2c97</code> 的 Captioner 路径，复用同一个已加载模型，先跑原版 PNG，再跑内存原型。两条路径都重新解码，按相同的帧索引取出 396 张唯一帧。</p>
+<p><strong>Captioner 从 123.40 秒降到 55.16 秒，省了 68.24 秒（55.3%）。</strong> 这项计时包含 Captioner 的解码、输入准备、生成和收尾。</p>
+<div class="scroll timing-table"><table>
+<thead><tr><th scope="col">阶段或资源</th><th scope="col">原版 PNG</th><th scope="col">内存传帧</th></tr></thead>
+<tbody>
+<tr><th scope="row">视频解码</th><td>10.47 秒</td><td>10.05 秒</td></tr>
+<tr><th scope="row">一次性准备全部所需帧（含 PNG 写入与校验）</th><td>59.29 秒</td><td>&lt;0.01 秒</td></tr>
+<tr><th scope="row">逐区间准备模型输入</th><td>13.15 秒</td><td>4.94 秒</td></tr>
+<tr><th scope="row">模型生成</th><td>38.62 秒</td><td>38.41 秒</td></tr>
+<tr><th scope="row">Captioner 总耗时</th><td>123.40 秒</td><td>55.16 秒</td></tr>
+<tr><th scope="row">进程峰值 RSS</th><td>3.87 GiB</td><td>3.96 GiB</td></tr>
+<tr><th scope="row">PyTorch 峰值显存分配</th><td>59.91 GiB</td><td>59.91 GiB</td></tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>一次性帧准备。</strong> 从解码结束计到首个区间的输入准备开始。原版将帧编码为 PNG、写盘，再读取文件算 SHA-256。内存原型保留已解码的 RGB 帧，直接用帧索引取用。</li>
+<li><strong>逐区间输入准备。</strong> 原版重复读回、校验并解码区间所需的 PNG。内存路径省掉这部分，输入准备少了 8.22 秒。缩放、时间戳和张量组装沿用原流程。</li>
+<li><strong>输出核对。</strong> 10 个区间的输入张量逐项比对了形状、dtype 和 SHA-256。全部一致，caption 和区间记录也一致。</li>
+</ul>
+<p class="note">这是单相机 Human 路径、同一进程内各跑一轮的原型结果。TempSeg 与模型加载在计时范围之外。峰值 RSS 为 100 ms 采样的进程常驻内存，受同一进程内先后执行和内存复用影响。不同长度、分辨率与其他输入路径的回归仍待做。</p>
+</section>
 <section>
 <h2>优化与 Vera 对照方案</h2>
 <ol>
-<li><strong>先验证内存传帧。</strong> 保持解码帧、像素、时间戳和模型输入不变，对照当前 PNG 路径的端到端耗时和输出一致性。额外记录主机峰值内存。</li>
+<li><strong>把内存传帧接入正常流程。</strong> 单相机笔记本样例已通过 A/B。用不同长度和分辨率的视频核对帧、输入张量、caption 和进程峰值 RSS。 <a href="#captioner-memory-ab">内存传帧实测</a></li>
 <li><strong>分开测解码和帧准备。</strong> 当前 PyAV 单线程，TempSeg 多窗重复解码。先做同一 MP4 的单遍解码和跨窗复用，再分别测 CPU 多路并行与 NVDEC。记录帧率、每路延迟、CPU 时间和 GPU 等输入的间隔。</li>
 <li><strong>保留 x86 数据作 Vera 基线。</strong> 当前只有 Xeon 实测。有 Vera 机器后，固定视频、帧索引与像素格式，在相同线程数和多路并发两个条件下比较软件解码与预处理。如果启用 NVDEC，将其作为独立 GPU 解码配置报告。用每小时处理的视频量和每路 CPU 时间衡量 Vera 对供数的改善。 [<a href="https://docs.nvidia.com/dccpu/vera-perf-tuning-guide/vera-cpu-and-superchip.html">Vera CPU 性能调优指南</a>]</li>
 <li><strong>再测常驻和组批。</strong> 把固定启动开销和常驻吞吐分别测量。以已复现的区间和 caption 为质量基线，再评估 batch size、融合算子和量化。</li>
